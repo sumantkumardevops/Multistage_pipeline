@@ -1,0 +1,50 @@
+pool: my-agent
+
+trigger: none
+
+parameters:
+  - name: environment
+    displayName: Select Environment
+    type: string
+    default: dev
+    values:
+      - prod
+      - Qa
+      - dev
+    
+
+stages:
+- stage: init
+  displayName: init
+  jobs:
+    - job: init
+      displayName: init
+      steps:
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'init'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{ parameters.environment }}'
+          backendServiceArm: 'kina-service-connection'
+          backendAzureRmStorageAccountName: 'kinasa123'
+          backendAzureRmContainerName: 'kina-sa-container'
+          backendAzureRmKey: 'dev-terraform.tfstate'
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'validate'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{ parameters.environment }}'
+
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'plan'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{ parameters.environment }}'
+          environmentServiceNameAzureRM: 'kina-service-connection'
+
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'apply'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{ parameters.environment }}'
+          environmentServiceNameAzureRM: 'kina-service-connection'

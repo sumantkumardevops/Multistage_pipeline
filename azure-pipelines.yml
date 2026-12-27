@@ -1,0 +1,287 @@
+pool: my-agent
+
+trigger: none
+
+parameters:
+  - name: env
+    type: string
+    default: dev
+    values:
+      - dev
+      - qa
+      - prod
+
+  - name: runInit
+    type: boolean
+    default:  true
+    displayName: Init
+
+  - name: runApproval
+    type: boolean
+    default: false
+    displayName: Manual Approval
+
+  - name: runApply
+    type: boolean
+    default: true
+    displayName: apply
+
+  - name: runTrivy
+    type: boolean
+    default: true
+    displayName: trivy
+
+  - name: runTflint
+    type: boolean
+    default: true
+    displayName: tflint
+
+  - name: runTfsec
+    type: boolean
+    displayName: tfsec
+    default: false
+    
+  - name: runCheckov
+    type: boolean
+    displayName: checkov
+    default: true
+  
+  - name: runTerracost
+    type: boolean
+    displayName: terracost
+    default: true
+
+stages:
+- stage: checkov
+  displayName: checkov
+  condition: eq( ${{parameters.runCheckov}} , true)
+  jobs:
+    - job: checkov
+      displayName: checkov
+      steps:
+      - task: MicrosoftSecurityDevOps@1
+        inputs:
+          tools: 'checkov'
+          artifactName: CodeAnalysisLogs
+          publish: true
+
+- stage: tfsec
+  displayName: tfsec
+  condition: eq( ${{parameters.runTfsec}} , true)
+  jobs:
+    - job: tfsec
+      displayName: tfsec
+      steps:
+      - task: PowerShell@2
+        inputs:
+          targetType: 'inline'
+          script: |
+            cd '$(Build.SourcesDirectory)\env\${{parameters.env}}'
+            tfsec --version
+            tfsec
+
+- stage: tflint
+  displayName: tflint
+  condition: eq( ${{parameters.runTflint}} , true)
+  jobs:
+    - job: tflint
+      displayName: tflint
+      steps:
+      - task: PowerShell@2
+        inputs:
+          targetType: 'inline'
+          script: |
+            cd '$(Build.SourcesDirectory)\env\${{parameters.env}}'
+            tflint --init
+            tflint
+- stage: trivy
+  displayName: trivy
+  condition: eq( ${{parameters.runTrivy}} , true)
+  jobs:
+    - job: trivy
+      displayName: trivy
+      steps:
+      - task: MicrosoftSecurityDevOps@1
+        inputs:
+          tools: 'trivy'
+          break: true
+          artifactName: 'CodeAnalysisLogs'
+    
+
+- stage: init
+  displayName: init
+  condition: eq( ${{parameters.runInit}} , true)
+  jobs:
+    - job: init
+      displayName: init
+      steps:
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'init'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{parameters.env}}'
+          backendServiceArm: 'kina-service-connection'
+          backendAzureRmStorageAccountName: 'kinasa123'
+          backendAzureRmContainerName: 'kina-sa-container'
+          backendAzureRmKey: '{{parameters.env}}-terraform.tfstate'
+
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'validate'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{parameters.env}}'
+
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'plan'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{parameters.env}}'
+          environmentServiceNameAzureRM: 'kina-service-connection'
+
+- stage: terracost
+  displayName: terracost
+  condition: eq( ${{parameters.runTerracost}} , true)
+  jobs:
+    - job: terracost
+      displayName: terracost
+      steps:
+      - task: AzureCLI@2
+        displayName: Install Dependencies and Run TerraCost
+        inputs:
+          azureSubscription: 'kina-service-connection'
+          scriptType: ps
+          scriptLocation: inlineScript
+          inlineScript: |
+
+            $ErrorActionPreference = "Stop"
+
+            # STEP 1: Configure UTF-8
+            chcp 65001 > $null
+
+            $env:PYTHONUTF8 = "1"
+            $env:PYTHONIOENCODING = "utf-8"
+
+            [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+            $OutputEncoding = [Console]::OutputEncoding
+
+            Write-Host "UTF-8 encoding configured"
+
+            # STEP 2: Locate Python
+            $basePython = "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
+
+            if (!(Test-Path $basePython)) {
+                throw "Python 3.11 not found on self-hosted agent"
+            }
+
+            & $basePython --version
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "Python verification failed"
+            }
+
+            # STEP 3: Create virtual environment
+            $venvPath = "$(Agent.TempDirectory)\terracost-venv-$(Build.BuildId)"
+
+            Write-Host "Creating virtual environment..."
+
+            & $basePython -m venv $venvPath
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "Virtual environment creation failed"
+            }
+
+            $python = "$venvPath\Scripts\python.exe"
+            $terraCost = "$venvPath\Scripts\terracost.exe"
+
+            # STEP 4: Install dependencies
+            Write-Host "Installing TerraCost dependencies..."
+
+            & $python -m pip install --upgrade pip
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "Pip upgrade failed"
+            }
+
+            & $python -m pip install --no-cache-dir `
+                "langchain==0.3.27" `
+                "langchain-openai==0.3.35" `
+                "terracost==0.1.1"
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "TerraCost installation failed"
+            }
+
+            # STEP 5: Verify LangChain
+            & $python -c "from langchain.prompts import PromptTemplate; print('LangChain compatible')"
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "LangChain compatibility failed"
+            }
+
+            # STEP 6: Verify Python encoding
+            & $python -c "import sys; print('Python encoding:', sys.stdout.encoding); print('UTF-8 mode:', sys.flags.utf8_mode)"
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "Python UTF-8 verification failed"
+            }
+
+            # STEP 7: Verify TerraCost executable
+            if (!(Test-Path $terraCost)) {
+                throw "TerraCost executable not found"
+            }
+
+            # STEP 8: Select Terraform environment
+            $path = "$(Build.SourcesDirectory)\env\${{ parameters.env}}"
+
+            if (!(Test-Path $path)) {
+                throw "Terraform environment directory not found: $path"
+            }
+
+            Set-Location $path
+
+            Write-Host "Terraform directory: $path"
+            Write-Host "Calculating monthly infrastructure cost..."
+
+            # STEP 9: Run TerraCost
+            & $terraCost plan -f . -t 1m --verbose
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "TerraCost estimation failed"
+            }
+
+            Write-Host "TerraCost estimation completed successfully."
+
+- stage: manualApproval
+  condition: eq( ${{parameters.runApproval}} , true)
+  displayName: approval
+  pool: server
+  jobs:
+    - job: approval
+      steps:
+      - task: ManualValidation@1
+        inputs:
+          notifyUsers: 'abc@gmail.com'
+          onTimeout: 'resume'
+
+- stage: apply
+  displayName: apply
+  condition: eq( ${{parameters.runApply}} , true)
+  jobs:
+    - job: apply
+      steps:
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'init'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{parameters.env}}'
+          backendServiceArm: 'kina-service-connection'
+          backendAzureRmStorageAccountName: 'kinasa123'
+          backendAzureRmContainerName: 'kina-sa-container'
+          backendAzureRmKey: '{{parameters.env}}-terraform.tfstate'
+
+      - task: TerraformTask@5
+        inputs:
+          provider: 'azurerm'
+          command: 'apply'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/env/${{parameters.env}}'
+          environmentServiceNameAzureRM: 'kina-service-connection'
