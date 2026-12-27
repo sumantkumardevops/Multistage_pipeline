@@ -2,7 +2,7 @@ module "azurerm_resource_group" {
    source = "../../child_module/azurerm_resource_group"
    rgs = var.resource_group
 }
-# resource group
+# resource group change for just handson
 module "vnet" {
   depends_on = [module.azurerm_resource_group]
   source = "../../child_module/azurerm_vnet"
